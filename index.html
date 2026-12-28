@@ -1,0 +1,645 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>VOID: 2D — ретро-шутер</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: #0a0a0a; overflow: hidden; }
+  body {
+    display: flex; align-items: center; justify-content: center;
+    font-family: "Courier New", monospace; color: #e8e8e8;
+    touch-action: none; user-select: none;
+  }
+  #wrap { position: relative; width: 100vw; height: 100vh; overflow: hidden; background: #000; }
+  canvas { display: block; width: 100%; height: 100%; image-rendering: pixelated; }
+  #hud {
+    position: absolute; inset: 0; pointer-events: none;
+    padding: 10px 14px; display: flex; flex-direction: column; justify-content: space-between;
+    text-shadow: 0 0 6px #000, 0 2px 0 #000;
+  }
+  #top { display: flex; justify-content: space-between; align-items: flex-start; font-size: 15px; letter-spacing: 1px; }
+  #bottom { display: flex; justify-content: space-between; align-items: flex-end; font-size: 14px; }
+  .hud-box { background: rgba(0,0,0,.45); border: 1px solid rgba(255,255,255,.15); padding: 6px 10px; border-radius: 4px; }
+  .hp { color: #ff5a5a; }
+  .ammo { color: #ffd94a; }
+  .kills { color: #7dff8a; }
+  #crosshair { position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%); color: #fff; opacity: .55; font-size: 22px; pointer-events: none; }
+  .overlay {
+    position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
+    background: rgba(0,0,0,.82); padding: 18px; z-index: 10;
+  }
+  .overlay.show { display: flex; }
+  .card {
+    max-width: 430px; width: 100%; background: #10151c; border: 2px solid #2a3b4d;
+    border-radius: 8px; padding: 22px; text-align: center;
+    box-shadow: 0 0 0 2px #000, 0 10px 50px rgba(0,0,0,.8);
+  }
+  .card h1 { margin: 0 0 6px; font-size: 26px; color: #ffd94a; letter-spacing: 2px; }
+  .card h2 { margin: 0 0 10px; font-size: 22px; }
+  .card p { margin: 8px 0; line-height: 1.45; font-size: 14px; color: #b9c4d0; }
+  .btn {
+    margin-top: 14px; width: 100%; padding: 13px; font-size: 16px; font-weight: bold; cursor: pointer;
+    background: #3fbf5f; color: #06220f; border: 0; border-radius: 5px; letter-spacing: 1px;
+    font-family: inherit;
+  }
+  .btn:active { filter: brightness(.9); }
+  .btn.alt { background: #4a90d9; color: #04121f; }
+  .tiny { font-size: 11px; color: #6b7785; margin-top: 10px; }
+  #fireBtn {
+    position: absolute; right: 16px; bottom: 72px; width: 96px; height: 96px; border-radius: 50%;
+    background: rgba(255,80,60,.85); border: 3px solid rgba(255,255,255,.35); color: #fff;
+    font-weight: bold; font-size: 15px; font-family: inherit; display: none;
+    align-items: center; justify-content: center; z-index: 5;
+  }
+  #joyHint { position: absolute; left: 16px; bottom: 72px; font-size: 12px; color: #7a8794; display: none; z-index: 5; }
+  .fade { opacity: 0; transition: opacity .4s; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="game"></canvas>
+  <div id="hud">
+    <div id="top">
+      <div class="hud-box hp" id="hpBox">❤ 100</div>
+      <div class="hud-box kills" id="killBox">☠ 0</div>
+      <div class="hud-box ammo" id="ammoBox">▮ 30</div>
+    </div>
+    <div id="bottom">
+      <div class="hud-box" id="posBox" style="display:none">…</div>
+    </div>
+  </div>
+  <div id="crosshair">+</div>
+  <button id="fireBtn" type="button">FIRE</button>
+  <div id="joyHint">левый нижний угол — ходьба</div>
+
+  <div class="overlay show" id="ovStart">
+    <div class="card">
+      <h1>VOID: 2D</h1>
+      <p>Ретро-шутер как в 90-е.<br>Залетай, истребляй монстров, собирай патроны.</p>
+      <p style="color:#8fa3b8">На телефоне: <b>поворачивай телефон</b> — поворот камеры, левый нижний угол — ходьба, красная кнопка — огонь.</p>
+      <p style="color:#8fa3b8">На компьютере: мышь — поворот, WASD — ходьба, клик — огонь.</p>
+      <button class="btn" id="btnStart">НАЧАТЬ ЗАЧИСТКУ</button>
+      <div class="tiny">Если управление наклоном недоступно — включится обычное управление</div>
+    </div>
+  </div>
+
+  <div class="overlay" id="ovDead">
+    <div class="card">
+      <h2 style="color:#ff5a5a">ТЫ ПАЛ</h2>
+      <p id="deadStats"></p>
+      <button class="btn alt" id="btnRestart">ЕЩЁ РАЗ</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+'use strict';
+
+// ================= тюнинг =================
+const TILE = 0.55;              // размер клетки в мировых единицах
+const FOV = Math.PI / 3;        // 60°
+const PLAYER_R = 0.22;
+const MOVE_SPEED = 2.9;
+const RUN_MULT = 1.45;
+const TURN_MOUSE = 0.0024;
+const TILT_SENS = 0.012;        // рад/градус наклона
+const GRAVEROT_SENS = 0.010;    // рад/рад поворота устройства вокруг вертикали
+const SHOOT_COOLDOWN = 0.22;
+const MAX_HP = 100;
+
+// карта 1 = стена, 0 = пол
+const LEVEL = [
+  "111111111111111111111111",
+  "100000000000000000000001",
+  "100000000000000000000001",
+  "100000000000000000000001",
+  "100000000000000000000001",
+  "100000000000000000000001",
+  "100000000000000000000001",
+  "100000000000000000000001",
+  "100000000000000000000001",
+  "100000000000000000000001",
+  "100000000000000000000001",
+  "100000000000000000000001",
+  "100000000000000000000001",
+  "100000000000000000000001",
+  "100000000000000000000001",
+  "100000000000000000000001",
+  "100000000000000000000001",
+  "100000000000000000000001",
+  "100000000000000000000001",
+  "100000000000000000000001",
+  "100000000000000000000001",
+  "100000000000000000000001",
+  "100000000000000000000001",
+  "111111111111111111111111"
+];
+
+// ================= рендер =================
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d', { alpha: false });
+let W = 0, H = 0, DPR = 1;
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = Math.floor(window.innerWidth * DPR);
+  H = Math.floor(window.innerHeight * DPR);
+  canvas.width = W; canvas.height = H;
+  ctx.imageSmoothingEnabled = false;
+}
+window.addEventListener('resize', resize);
+resize();
+
+function fmtPos(x, y) { return 'x ' + x.toFixed(1) + '  y ' + y.toFixed(1); }
+function fmtAngle(a) { return 'угол ' + (a * 180 / Math.PI).toFixed(0) + '°'; }
+
+// ================= состояние =================
+const player = { x: 1.5, y: 1.5, a: 0, hp: MAX_HP };
+let ammo = 30;
+let kills = 0;
+let killsTotal = 24;   // для счётчика
+let state = 'menu';    // menu | play | dead
+let cooldown = 0;
+let lastT = 0;
+
+const monsters = [];   // {x,y,alive,hp,kind,seed,phase}
+const pickups = [];    // {x,y,alive,kind}
+
+// ================= утилиты карты =================
+function cellAt(x, y) {
+  const mx = Math.floor(x), my = Math.floor(y);
+  if (my < 0 || my >= LEVEL.length || mx < 0 || mx >= LEVEL[0].length) return 1;
+  return LEVEL[my][mx] === '1' ? 1 : 0;
+}
+function canWalk(x, y) {
+  const r = PLAYER_R;
+  // проверяем 4 угла + центр
+  for (const [dx, dy] of [[0,0],[r,0],[-r,0],[0,r],[0,-r],[r,r],[-r,r],[r,-r],[-r,-r]]) {
+    if (cellAt(x+dx, y+dy)) return false;
+  }
+  return true;
+}
+function walkDist(x, y, dx, dy) {
+  let d = 0;
+  while (d < 9) {
+    const nx = x + dx * (d + 0.05), ny = y + dy * (d + 0.05);
+    if (cellAt(nx, ny)) return d;
+    d += 0.05;
+  }
+  return 9;
+}
+
+// ================= генерация мира =================
+function randRange(a, b) { return a + Math.random() * (b - a); }
+
+function genWalls() {
+  // расставляем стены по внутренностям карты (кроме полосы у краёв)
+  const H0 = LEVEL.length, W0 = LEVEL[0].length;
+  for (let i = 0; i < 70; i++) {
+    const x = 1 + Math.floor(Math.random() * (W0 - 2));
+    const y = 1 + Math.floor(Math.random() * (H0 - 2));
+    if (x < 3 && y < 3) continue; // около спавна пусто
+    LEVEL[y] = LEVEL[y].slice(0, x) + '1' + LEVEL[y].slice(x + 1);
+  }
+}
+
+function genMonsters() {
+  const H0 = LEVEL.length, W0 = LEVEL[0].length;
+  let tries = 0;
+  while (monsters.length < killsTotal && tries < 3000) {
+    tries++;
+    const x = 1 + Math.random() * (W0 - 2);
+    const y = 1 + Math.random() * (H0 - 2);
+    if (cellAt(x, y)) continue;
+    // не спавним в том же месте
+    if (monsters.some(m => Math.hypot(m.x - x, m.y - y) < 0.7)) continue;
+    if (Math.hypot(x - player.x, y - player.y) < 2.2) continue;
+    monsters.push({
+      x, y, alive: true, hp: 2,
+      kind: (monsters.length % 2 === 0) ? 0 : 1,
+      seed: Math.random() * 10,
+      phase: 0,
+      cooldown: 0
+    });
+  }
+  killsTotal = monsters.length;
+}
+
+function genPickups() {
+  const H0 = LEVEL.length, W0 = LEVEL[0].length;
+  let placed = 0;
+  while (placed < 10 && placed < 500) {
+    const x = 1 + Math.random() * (W0 - 2);
+    const y = 1 + Math.random() * (H0 - 2);
+    if (cellAt(x, y)) continue;
+    if (pickups.some(p => Math.hypot(p.x - x, p.y - y) < 1.0)) continue;
+    pickups.push({ x, y, alive: true, kind: placed % 3 === 0 ? 'med' : 'ammo' });
+    placed++;
+  }
+}
+
+// ================= управление =================
+const keys = {};
+window.addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (e.code === 'Space') e.preventDefault();
+});
+window.addEventListener('keyup', e => { keys[e.code] = false; });
+
+let mouseFire = false;
+canvas.addEventListener('mousedown', e => {
+  if (e.button === 0) mouseFire = true;
+  e.preventDefault();
+});
+window.addEventListener('mouseup', () => { mouseFire = false; });
+canvas.addEventListener('mousemove', e => {
+  if (document.pointerLockElement === canvas) {
+    player.a += e.movementX * TURN_MOUSE;
+  }
+});
+canvas.addEventListener('click', () => {
+  if (document.pointerLockElement !== canvas && state === 'play') {
+    try { canvas.requestPointerLock(); } catch (err) {}
+  }
+});
+
+// --- сенсорный джойстик (левый нижний угол) ---
+let joy = { active: false, id: null, ox: 0, oy: 0, dx: 0, dy: 0 };
+let fireTouchId = null;
+
+function touchStart(e) {
+  for (const t of e.changedTouches) {
+    if (t.clientX < window.innerWidth * 0.55 && t.clientY > window.innerHeight * 0.45) {
+      if (!joy.active) {
+        joy.active = true; joy.id = t.identifier;
+        joy.ox = t.clientX; joy.oy = t.clientY; joy.dx = 0; joy.dy = 0;
+      }
+    }
+  }
+}
+function touchMove(e) {
+  for (const t of e.changedTouches) {
+    if (joy.active && t.identifier === joy.id) {
+      joy.dx = (t.clientX - joy.ox) / 55;
+      joy.dy = (t.clientY - joy.oy) / 55;
+      const m = Math.hypot(joy.dx, joy.dy);
+      if (m > 1) { joy.dx /= m; joy.dy /= m; }
+    }
+  }
+}
+function touchEnd(e) {
+  for (const t of e.changedTouches) {
+    if (joy.active && t.identifier === joy.id) {
+      joy.active = false; joy.id = null; joy.dx = 0; joy.dy = 0;
+    }
+  }
+}
+canvas.addEventListener('touchstart', touchStart, { passive: true });
+canvas.addEventListener('touchmove', touchMove, { passive: true });
+canvas.addEventListener('touchend', touchEnd, { passive: true });
+canvas.addEventListener('touchcancel', touchEnd, { passive: true });
+
+// кнопка огня на тач-экране
+const fireBtn = document.getElementById('fireBtn');
+let firing = false;
+fireBtn.addEventListener('touchstart', e => { firing = true; e.preventDefault(); }, { passive: false });
+fireBtn.addEventListener('touchend', e => { firing = false; e.preventDefault(); }, { passive: false });
+fireBtn.addEventListener('mousedown', e => { firing = true; e.preventDefault(); });
+fireBtn.addEventListener('mouseup', () => { firing = false; });
+
+// --- гироскоп / поворот устройства ---
+let gyro = { ok: false, baseAlpha: null, lastAlpha: null, turn: 0 };
+let hasTouch = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
+
+function addAlphaDelta(alpha) {
+  if (gyro.lastAlpha === null) { gyro.lastAlpha = alpha; return; }
+  let d = alpha - gyro.lastAlpha;
+  while (d > 180) d -= 360;
+  while (d < -180) d += 360;
+  gyro.lastAlpha = alpha;
+  gyro.turn += d;
+}
+
+function onOrientation(e) {
+  if (state !== 'play') return;
+  // tilt поворота: gamma — крен влево/вправо (в портретной ориентации)
+  if (typeof e.gamma === 'number') {
+    // gamma в [-90..90], мёртвая зона 6°
+    let g = e.gamma;
+    if (Math.abs(g) < 6) g = 0;
+    player.a += (g / 60) * TILT_SENS;
+  }
+  // поворот устройства вокруг вертикали (alpha) — если браузер даёт
+  if (typeof e.alpha === 'number' && gyro.baseAlpha !== null) {
+    addAlphaDelta(e.alpha);
+    const da = gyro.turn * GRAVEROT_SENS;
+    if (Math.abs(da) > 0.0002) { player.a += da; gyro.turn = 0; }
+  } else if (typeof e.alpha === 'number') {
+    gyro.baseAlpha = e.alpha;
+    gyro.lastAlpha = e.alpha;
+  }
+}
+
+function startGyro() {
+  if (!hasTouch) return;
+  const handler = () => {
+    if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+      DeviceOrientationEvent.requestPermission().then(r => {
+        if (r === 'granted') { gyro.ok = true; window.addEventListener('deviceorientation', onOrientation); }
+      }).catch(() => { gyro.ok = false; });
+    } else {
+      gyro.ok = true;
+      window.addEventListener('deviceorientation', onOrientation);
+    }
+  };
+  handler();
+}
+
+// ================= стрельба и монстры =================
+function shoot() {
+  if (ammo <= 0) return;
+  ammo--;
+  cooldown = SHOOT_COOLDOWN;
+  // луч по направлению взгляда, ищем ближайшего живого монстра в конусе
+  const dirx = Math.cos(player.a), diry = Math.sin(player.a);
+  let best = null, bestD = 99;
+  for (const m of monsters) {
+    if (!m.alive) continue;
+    const vx = m.x - player.x, vy = m.y - player.y;
+    const dist = Math.hypot(vx, vy);
+    if (dist > 7) continue;
+    // проверка угла
+    const dot = (vx * dirx + vy * diry) / (dist || 1);
+    const ang = Math.acos(Math.max(-1, Math.min(1, dot)));
+    if (ang > 0.13) continue;
+    // стена между?
+    if (walkDist(player.x, player.y, dirx, diry) + 0.15 < dist) continue;
+    if (dist < bestD) { bestD = dist; best = m; }
+  }
+  if (best) {
+    best.hp -= 1;
+    if (best.hp <= 0) {
+      best.alive = false;
+      kills++;
+    }
+  }
+  updateHud();
+}
+
+function monsterThink(dt) {
+  for (const m of monsters) {
+    if (!m.alive) continue;
+    const vx = player.x - m.x, vy = player.y - m.y;
+    const dist = Math.hypot(vx, vy);
+    if (dist < 0.45) {
+      // атака вплотную
+      m.cooldown -= dt;
+      if (m.cooldown <= 0) {
+        m.cooldown = 0.9;
+        player.hp -= 7;
+        if (player.hp <= 0) { player.hp = 0; die(); }
+        updateHud();
+      }
+      continue;
+    }
+    if (dist > 7) continue;   // не видит издалека
+    // идёт к игроку
+    const sp = 0.75 * dt;
+    const nx = m.x + (vx / dist) * sp;
+    const ny = m.y + (vy / dist) * sp;
+    if (!cellAt(nx, m.y)) m.x = nx;
+    if (!cellAt(m.x, ny)) m.y = ny;
+    m.phase += dt * 4 + (m.kind ? 0.03 : 0);
+  }
+}
+
+// ================= HUD =================
+const hpBox = document.getElementById('hpBox');
+const killBox = document.getElementById('killBox');
+const ammoBox = document.getElementById('ammoBox');
+function updateHud() {
+  hpBox.textContent = '❤ ' + Math.max(0, Math.round(player.hp));
+  killBox.textContent = '☠ ' + kills + '/' + killsTotal;
+  ammoBox.textContent = '▮ ' + ammo;
+}
+
+// ================= игровой цикл =================
+function resetGame() {
+  player.x = 1.5; player.y = 1.5; player.a = 0; player.hp = MAX_HP;
+  ammo = 30; kills = 0;
+  monsters.length = 0; pickups.length = 0;
+  // пересоздаём карту
+  for (let i = 0; i < LEVEL.length; i++) {
+    if (i === 0 || i === LEVEL.length - 1) continue;
+    LEVEL[i] = '1' + '0'.repeat(LEVEL[i].length - 2) + '1';
+  }
+  genWalls(); genMonsters(); genPickups();
+  killsTotal = monsters.length;
+  updateHud();
+  cooldown = 0;
+  lastT = 0;
+}
+
+function die() {
+  state = 'dead';
+  document.getElementById('deadStats').innerHTML =
+    'Убито монстров: <b>' + kills + '</b> из ' + killsTotal;
+  document.getElementById('ovDead').classList.add('show');
+  if (document.pointerLockElement === canvas) document.exitPointerLock();
+}
+
+function loop(t) {
+  requestAnimationFrame(loop);
+  if (!lastT) lastT = t;
+  let dt = (t - lastT) / 1000;
+  lastT = t;
+  if (dt > 0.1) dt = 0.1;
+
+  if (state === 'play') {
+    // --- поворот: клавиши / мышь / наклон / поворот устройства уже применены ---
+    if (keys['ArrowLeft'] || keys['KeyQ']) player.a -= 2.4 * dt;
+    if (keys['ArrowRight'] || keys['KeyE']) player.a += 2.4 * dt;
+
+    // --- ходьба ---
+    let fwd = 0, strafe = 0;
+    if (keys['KeyW'] || keys['ArrowUp']) fwd += 1;
+    if (keys['KeyS'] || keys['ArrowDown']) fwd -= 1;
+    if (keys['KeyA']) strafe -= 1;
+    if (keys['KeyD']) strafe += 1;
+    if (joy.active) {
+      fwd += -joy.dy;
+      strafe += joy.dx;
+    }
+    const len = Math.hypot(fwd, strafe);
+    if (len > 1) { fwd /= len; strafe /= len; }
+
+    if (len > 0.01) {
+      const sp = MOVE_SPEED * (keys['ShiftLeft'] ? RUN_MULT : 1) * dt;
+      const dx = Math.cos(player.a) * fwd + Math.cos(player.a + Math.PI / 2) * strafe;
+      const dy = Math.sin(player.a) * fwd + Math.sin(player.a + Math.PI / 2) * strafe;
+      const nx = player.x + dx * sp, ny = player.y + dy * sp;
+      if (canWalk(nx, player.y)) player.x = nx;
+      if (canWalk(player.x, ny)) player.y = ny;
+    }
+
+    // --- стрельба ---
+    cooldown -= dt;
+    if (cooldown <= 0 && (mouseFire || firing || keys['Space'])) shoot();
+
+    // --- монстры ---
+    monsterThink(dt);
+
+    // --- пикапы ---
+    for (const p of pickups) {
+      if (!p.alive) continue;
+      if (Math.hypot(p.x - player.x, p.y - player.y) < 0.45) {
+        p.alive = false;
+        if (p.kind === 'med') player.hp = Math.min(MAX_HP, player.hp + 25);
+        else ammo += 15;
+        updateHud();
+      }
+    }
+  }
+
+  render();
+}
+
+// ================= рендер =================
+function render() {
+  const cw = W, ch = H;
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, cw, ch);
+
+  // потолок и пол
+  const horizon = ch * 0.5;
+  ctx.fillStyle = '#0b1220';
+  ctx.fillRect(0, 0, cw, horizon);
+  ctx.fillStyle = '#1a1f29';
+  ctx.fillRect(0, horizon, cw, ch - horizon);
+
+  // рейкастинг по колонкам
+  const RAYS = Math.max(80, Math.min(220, Math.floor(cw / 4)));
+  const planeLen = Math.tan(FOV / 2);
+  for (let i = 0; i < RAYS; i++) {
+    const camX = (2 * i / RAYS) - 1;
+    const rx = Math.cos(player.a) + camX * planeLen * -Math.sin(player.a);
+    const ry = Math.sin(player.a) + camX * planeLen * Math.cos(player.a);
+
+    // DDA
+    let mapX = Math.floor(player.x), mapY = Math.floor(player.y);
+    const deltaX = Math.abs(1 / (rx || 1e-9));
+    const deltaY = Math.abs(1 / (ry || 1e-9));
+    let stepX, stepY, sideX, sideY;
+    if (rx < 0) { stepX = -1; sideX = (player.x - mapX) * deltaX; }
+    else { stepX = 1; sideX = (mapX + 1 - player.x) * deltaX; }
+    if (ry < 0) { stepY = -1; sideY = (player.y - mapY) * deltaY; }
+    else { stepY = 1; sideY = (mapY + 1 - player.y) * deltaY; }
+
+    let hit = 0, side = 0, guard = 0;
+    while (!hit && guard++ < 200) {
+      if (sideX < sideY) { sideX += deltaX; mapX += stepX; side = 0; }
+      else { sideY += deltaY; mapY += stepY; side = 1; }
+      if (mapY < 0 || mapY >= LEVEL.length || mapX < 0 || mapX >= LEVEL[0].length) { hit = 1; break; }
+      if (LEVEL[mapY].charCodeAt(mapX) === 49) hit = 1;
+    }
+    let dist = side === 0 ? (sideX - deltaX) : (sideY - deltaY);
+    if (dist < 0.05) dist = 0.05;
+    // высота стены
+    const wallH = (ch * 0.9) / dist;
+    const yTop = horizon - wallH * 0.5;
+    // цвет: основа + затемнение по расстоянию + градация стороны
+    const shade = Math.max(0.18, 1 - dist / 9);
+    const base = side === 0 ? [92, 110, 138] : [66, 82, 104];
+    const k = shade * (side === 0 ? 1 : 0.78);
+    const r = Math.round(base[0] * k), g = Math.round(base[1] * k), b = Math.round(base[2] * k);
+    ctx.fillStyle = 'rgb(' + r + ',' + g + ',' + b + ')';
+    ctx.fillRect(Math.floor(i * cw / RAYS), Math.floor(yTop), Math.ceil(cw / RAYS) + 1, Math.ceil(wallH));
+  }
+
+  // спрайты монстров (по убыванию расстояния)
+  const camPlaneX = -Math.sin(player.a), camPlaneY = Math.cos(player.a);
+  const dirX = Math.cos(player.a), dirY = Math.sin(player.a);
+  const vis = [];
+  for (const m of monsters) {
+    if (!m.alive) continue;
+    const vx = m.x - player.x, vy = m.y - player.y;
+    const tx = vx * dirX + vy * dirY;                 // глубина
+    if (tx <= 0.05) continue;
+    const ty = vx * camPlaneX + vy * camPlaneY;        // боковое смещение
+    const scrX = (ty / tx) / Math.tan(FOV / 2);
+    if (scrX < -1.3 || scrX > 1.3) continue;
+    vis.push({ m, tx, scrX });
+  }
+  vis.sort((a, b) => b.tx - a.tx);
+  for (const v of vis) {
+    const { m, tx, scrX } = v;
+    const size = (ch * 0.66) / tx;
+    const cx = (scrX * 0.5 + 0.5) * W;
+    const bottom = horizon + (ch * 0.34) / tx * 1.15;
+    drawMonster(m, cx - size / 2, bottom - size, size, size);
+  }
+
+  // прицел-вспышка выстрела
+  if (cooldown > SHOOT_COOLDOWN - 0.06) {
+    ctx.fillStyle = 'rgba(255,220,120,.18)';
+    ctx.fillRect(0, 0, W, H);
+  }
+}
+
+function drawMonster(m, x, y, w, h) {
+  const bob = Math.sin(m.phase) * h * 0.02;
+  y += bob;
+  const dark = m.kind === 0 ? '#7a2bd6' : '#2fa66b';
+  const light = m.kind === 0 ? '#b06bff' : '#5fe08f';
+  // тело
+  ctx.fillStyle = dark;
+  ctx.fillRect(x + w * 0.18, y + h * 0.16, w * 0.64, h * 0.62);
+  // голова
+  ctx.fillStyle = light;
+  ctx.fillRect(x + w * 0.22, y + h * 0.02, w * 0.56, h * 0.26);
+  // глаза
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(x + w * 0.32, y + h * 0.10, w * 0.12, h * 0.09);
+  ctx.fillRect(x + w * 0.56, y + h * 0.10, w * 0.12, h * 0.09);
+  ctx.fillStyle = '#000000';
+  ctx.fillRect(x + w * 0.36, y + h * 0.125, w * 0.05, h * 0.05);
+  ctx.fillRect(x + w * 0.60, y + h * 0.125, w * 0.05, h * 0.05);
+  // руки-лапы
+  ctx.fillStyle = light;
+  ctx.fillRect(x + w * 0.06, y + h * 0.34, w * 0.14, h * 0.28);
+  ctx.fillRect(x + w * 0.80, y + h * 0.34, w * 0.14, h * 0.28);
+  // ноги
+  ctx.fillStyle = dark;
+  ctx.fillRect(x + w * 0.28, y + h * 0.78, w * 0.16, h * 0.20);
+  ctx.fillRect(x + w * 0.56, y + h * 0.78, w * 0.16, h * 0.20);
+  // рот
+  ctx.fillStyle = '#000';
+  ctx.fillRect(x + w * 0.40, y + h * 0.21, w * 0.20, h * 0.05);
+}
+
+// ================= старт =================
+function startGame() {
+  resetGame();
+  state = 'play';
+  document.getElementById('ovStart').classList.remove('show');
+  document.getElementById('ovDead').classList.remove('show');
+  if (hasTouch) {
+    fireBtn.style.display = 'flex';
+    document.getElementById('joyHint').style.display = 'block';
+    startGyro();
+  }
+  updateHud();
+}
+
+document.getElementById('btnStart').addEventListener('click', startGame);
+document.getElementById('btnRestart').addEventListener('click', startGame);
+
+resetGame();
+requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
